@@ -127,6 +127,11 @@ const Cropper: React.FC<CropperProps> = ({ src, aspect, outputWidth, onCancel, o
       imgRef.current = im;
       setNat({ w: im.naturalWidth, h: im.naturalHeight });
     };
+    // Tarayıcının açamadığı biçim (ör. bazı HEIC dosyaları): sonsuz boş kadraj yerine uyarı ver ve kapat
+    im.onerror = () => {
+      window.alert('Bu fotoğraf açılamadı. Lütfen JPG veya PNG olarak kaydedilmiş bir fotoğraf seçin.');
+      onCancel();
+    };
     im.src = src;
   }, [src]);
 

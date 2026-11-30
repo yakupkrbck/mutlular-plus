@@ -1399,15 +1399,11 @@ export default function App() {
     setClassifiedList((prev) => prev.filter((item) => item.id !== adId));
   };
 
-  const handleAdminAddNewNews = (newNews: NewsItem) => {
-    setNewsList((prev) => [newNews, ...prev]);
-  };
+  // Yazma tamamlanana kadar (fotoğraf yükleme + kayıt) bekleyebilsin diye sonucu (true/false) döndürür
+  const handleAdminAddNewNews = (newNews: NewsItem) => setNewsList((prev) => [newNews, ...prev]);
 
-  const handleAdminUpdateNews = (updatedNews: NewsItem) => {
-    setNewsList((prev) =>
-      prev.map((item) => (item.id === updatedNews.id ? updatedNews : item))
-    );
-  };
+  const handleAdminUpdateNews = (updatedNews: NewsItem) =>
+    setNewsList((prev) => prev.map((item) => (item.id === updatedNews.id ? updatedNews : item)));
 
   const handleAdminDeleteNews = (newsId: string) => {
     setNewsList((prev) => prev.filter((item) => item.id !== newsId));

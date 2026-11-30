@@ -5,6 +5,7 @@ import { NewsContentEditor } from './NewsContentEditor';
 import { NewsCoverTools } from './NewsCoverTools';
 import { uploadVideoFile, MAX_VIDEO_MB } from '../../services/uploadService';
 import { youtubeId, videoPoster, isVideoFileUrl } from '../../utils/newsVideo';
+import { blokAyir } from '../../utils/gorsel';
 
 export interface NewsFormValues {
   title: string;
@@ -38,6 +39,8 @@ interface NewsFormProps {
   onSubmit: () => void;
   onCancel?: () => void;
   submitLabel: string;
+  /** Fotoğraf yüklenip haber kaydedilirken true: düğme kilitlenir */
+  busy?: boolean;
 }
 
 const inputCls =
@@ -75,7 +78,7 @@ const Switch: React.FC<{ checked: boolean; onChange: (v: boolean) => void; label
   </button>
 );
 
-export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories, mode, onSubmit, onCancel, submitLabel }) => {
+export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories, mode, onSubmit, onCancel, submitLabel, busy = false }) => {
   const [extraCats, setExtraCats] = useState<string[]>([]);
   const [addingCat, setAddingCat] = useState(false);
   const [newCat, setNewCat] = useState('');
@@ -85,6 +88,7 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
   const [progress, setProgress] = useState(0);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [icerikYukleniyor, setIcerikYukleniyor] = useState(false);
 
   const norm = (s: string) => s.trim().toLocaleLowerCase('tr-TR');
   const allCats = useMemo(() => {
@@ -153,6 +157,17 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
     setMediaMode(m);
   };
 
+  // Özet boşsa metnin ilk paragrafından, cümle sonunda kesilmiş bir öneri üretilir
+  const ozetOnerisi = useMemo(() => {
+    const ilk = blokAyir(values.content).find((b) => b.t === 'p');
+    const t = ilk && ilk.t === 'p' ? ilk.metin.replace(/\s+/g, ' ').trim() : '';
+    if (!t) return '';
+    if (t.length <= 220) return t;
+    const kes = t.slice(0, 217);
+    const son = Math.max(kes.lastIndexOf('. '), kes.lastIndexOf('! '), kes.lastIndexOf('? '));
+    return son > 80 ? kes.slice(0, son + 1) : kes.replace(/\s+\S*$/, '') + '…';
+  }, [values.content]);
+
   const ytThumb = values.video && youtubeId(values.video) ? videoPoster(values.video) : '';
 
   return (
@@ -165,7 +180,7 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
     >
       {/* 1. Haber */}
       <section className="space-y-2">
-        <SectionTitle n={1}>Haber</SectionTitle>
+        <SectionTitle n={1}>Başlık ve özet</SectionTitle>
         <div>
           <input
             type="text"
@@ -188,9 +203,21 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
             className={inputCls}
             required
           />
-          <div className="text-right text-[9.5px] text-neutral-500 mt-0.5">{values.summary.length}/220</div>
+          <div className="flex items-center justify-between mt-0.5">
+            {ozetOnerisi ? (
+              <button
+                type="button"
+                onClick={() => onChange({ summary: ozetOnerisi })}
+                className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200"
+              >
+                Özeti metnin ilk paragrafından al
+              </button>
+            ) : (
+              <span />
+            )}
+            <span className="text-[9.5px] text-neutral-500">{values.summary.length}/220</span>
+          </div>
         </div>
-        <NewsContentEditor value={values.content} onChange={(v) => onChange({ content: v })} />
         {mode === 'edit' && (
           <div>
             <label className="text-[10px] text-neutral-400 uppercase font-bold block mb-0.5">Yayın tarihi (haberde görünen)</label>
@@ -205,77 +232,9 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
         )}
       </section>
 
-      {/* 2. Kategori */}
-      <section className="space-y-2">
-        <SectionTitle n={2}>Kategori</SectionTitle>
-        <div className="flex flex-wrap gap-1.5">
-          {allCats.map((c) => {
-            const on = norm(c) === norm(values.category);
-            return (
-              <button
-                key={c}
-                type="button"
-                onClick={() => onChange({ category: c })}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
-                  on ? 'bg-rose-600 text-white' : 'bg-neutral-900 text-neutral-300 border border-neutral-700 hover:border-neutral-500'
-                }`}
-              >
-                {c}
-              </button>
-            );
-          })}
-          {!addingCat && (
-            <button
-              type="button"
-              onClick={() => setAddingCat(true)}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-dashed border-neutral-600 text-neutral-300 hover:text-white hover:border-neutral-400 flex items-center gap-1"
-            >
-              <Plus className="w-3 h-3" />
-              Yeni kategori
-            </button>
-          )}
-        </div>
-        {addingCat && (
-          <div className="flex items-center gap-1.5">
-            <input
-              autoFocus
-              type="text"
-              value={newCat}
-              maxLength={30}
-              onChange={(e) => setNewCat(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addCategory();
-                }
-              }}
-              placeholder="Kategori adı"
-              className={inputCls}
-            />
-            <button type="button" onClick={addCategory} className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0">
-              Ekle
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAddingCat(false);
-                setNewCat('');
-              }}
-              className="p-2 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-200 shrink-0"
-              aria-label="Vazgeç"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-        <p className="text-[10.5px] text-neutral-500 leading-snug">
-          Yeni kategori bu haberle birlikte kaydedilir ve Haberler sekmesindeki filtrelerde görünür.
-        </p>
-      </section>
-
       {/* 3. Medya */}
       <section className="space-y-2">
-        <SectionTitle n={3}>Fotoğraf veya video</SectionTitle>
+        <SectionTitle n={2}>Kapak: fotoğraf veya video</SectionTitle>
         <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-neutral-900 border border-neutral-700">
           {([
             ['image', 'Fotoğraf', ImageIcon],
@@ -302,7 +261,7 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
               onChange={(v) => onChange({ image: v })}
               aspect={16 / 9}
               outputWidth={1200}
-              hint="Galeriden yükleyin, kadrajı ayarlayın."
+              hint="Listede ve bildirimde görünen kapak. Galeriden yükleyin, kadrajı ayarlayın."
             />
           </div>
         ) : (
@@ -384,9 +343,83 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
         )}
       </section>
 
+      {/* 3. Haber metni */}
+      <section className="space-y-2">
+        <SectionTitle n={3}>Haber metni ve fotoğrafları</SectionTitle>
+        <NewsContentEditor value={values.content} onChange={(v) => onChange({ content: v })} onBusy={setIcerikYukleniyor} />
+      </section>
+
+      {/* 2. Kategori */}
+      <section className="space-y-2">
+        <SectionTitle n={4}>Kategori</SectionTitle>
+        <div className="flex flex-wrap gap-1.5">
+          {allCats.map((c) => {
+            const on = norm(c) === norm(values.category);
+            return (
+              <button
+                key={c}
+                type="button"
+                onClick={() => onChange({ category: c })}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                  on ? 'bg-rose-600 text-white' : 'bg-neutral-900 text-neutral-300 border border-neutral-700 hover:border-neutral-500'
+                }`}
+              >
+                {c}
+              </button>
+            );
+          })}
+          {!addingCat && (
+            <button
+              type="button"
+              onClick={() => setAddingCat(true)}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-dashed border-neutral-600 text-neutral-300 hover:text-white hover:border-neutral-400 flex items-center gap-1"
+            >
+              <Plus className="w-3 h-3" />
+              Yeni kategori
+            </button>
+          )}
+        </div>
+        {addingCat && (
+          <div className="flex items-center gap-1.5">
+            <input
+              autoFocus
+              type="text"
+              value={newCat}
+              maxLength={30}
+              onChange={(e) => setNewCat(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addCategory();
+                }
+              }}
+              placeholder="Kategori adı"
+              className={inputCls}
+            />
+            <button type="button" onClick={addCategory} className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shrink-0">
+              Ekle
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddingCat(false);
+                setNewCat('');
+              }}
+              className="p-2 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-200 shrink-0"
+              aria-label="Vazgeç"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <p className="text-[10.5px] text-neutral-500 leading-snug">
+          Yeni kategori bu haberle birlikte kaydedilir ve Haberler sekmesindeki filtrelerde görünür.
+        </p>
+      </section>
+
       {/* 4. Yayın seçenekleri */}
       <section className="space-y-2">
-        <SectionTitle n={4}>Yayın seçenekleri</SectionTitle>
+        <SectionTitle n={5}>Yayın seçenekleri</SectionTitle>
         <Switch
           checked={values.urgent}
           onChange={(v) => onChange({ urgent: v })}
@@ -401,20 +434,51 @@ export const NewsForm: React.FC<NewsFormProps> = ({ values, onChange, categories
         />
       </section>
 
-      <div className="flex items-center gap-2 pt-1">
-        {onCancel && (
-          <button type="button" onClick={onCancel} className="px-4 py-2.5 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-100 text-xs font-bold">
-            İptal
+      <div className="sticky bottom-0 z-10 -mx-1 px-1 pt-2 pb-2 bg-neutral-900/95 backdrop-blur border-t border-neutral-800 space-y-1.5">
+        <div className="flex flex-wrap gap-1.5 text-[10.5px] font-bold">
+          {([
+            ['Başlık', !!values.title.trim(), true],
+            ['Özet', !!values.summary.trim(), true],
+            ['Kapak', !!(values.image || values.video), false],
+            ['Metin', !!values.content.trim(), false],
+          ] as const).map(([ad, tamam, zorunlu]) => (
+            <span
+              key={ad}
+              className={`px-2 py-0.5 rounded-full border ${
+                tamam
+                  ? 'border-emerald-600/60 text-emerald-300'
+                  : zorunlu
+                    ? 'border-rose-500/70 text-rose-300'
+                    : 'border-amber-500/60 text-amber-300'
+              }`}
+            >
+              {tamam ? '✓' : zorunlu ? '✗ zorunlu:' : '! önerilir:'} {ad}
+            </span>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          {onCancel && (
+            <button type="button" onClick={onCancel} className="px-4 py-2.5 rounded-xl bg-neutral-700 hover:bg-neutral-600 text-neutral-100 text-xs font-bold">
+              İptal
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={uploading || busy || icerikYukleniyor}
+            className="flex-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-extrabold text-xs px-4 py-3 rounded-xl transition flex items-center justify-center gap-1.5 shadow-md"
+          >
+            {uploading || busy || icerikYukleniyor ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+            <span>
+              {uploading
+                ? `Video yükleniyor %${progress}`
+                : icerikYukleniyor
+                  ? 'Fotoğraflar yükleniyor…'
+                  : busy
+                    ? 'Fotoğraf yükleniyor, yayınlanıyor…'
+                    : submitLabel}
+            </span>
           </button>
-        )}
-        <button
-          type="submit"
-          disabled={uploading}
-          className="flex-1 bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white font-extrabold text-xs px-4 py-2.5 rounded-xl transition flex items-center justify-center gap-1.5 shadow-md"
-        >
-          {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-          <span>{uploading ? `Video yükleniyor %${progress}` : submitLabel}</span>
-        </button>
+        </div>
       </div>
     </form>
   );

@@ -61,6 +61,18 @@ import {
 import { PLACEHOLDER_IMG } from '../../utils/placeholder';
 import { ImageCropField } from '../ImageCropField';
 import { NewsForm, EMPTY_NEWS_FORM, type NewsFormValues } from './NewsForm';
+
+const HABER_TASLAK_KEY = 'mp_haber_taslak';
+const haberTaslagiOku = (): NewsFormValues | null => {
+  try {
+    const r = localStorage.getItem(HABER_TASLAK_KEY);
+    if (!r) return null;
+    const v = JSON.parse(r);
+    return v && typeof v === 'object' ? { ...EMPTY_NEWS_FORM, ...v } : null;
+  } catch {
+    return null;
+  }
+};
 import { PollAdmin } from './PollAdmin';
 import { SecimAdmin } from './SecimAdmin';
 import { CanliAdmin } from './CanliAdmin';
@@ -124,7 +136,7 @@ interface AdminPanelModalProps {
   onApproveAd: (ad: ClassifiedItem) => void;
   onDeleteAd: (adId: string) => void;
   onUpdateAd?: (ad: ClassifiedItem) => void;
-  onAddNewNews: (news: NewsItem) => void;
+  onAddNewNews: (news: NewsItem) => void | Promise<boolean>;
   newsTips?: NewsTipItem[];
   polls?: PollItem[];
   secim?: SecimVeri;
@@ -134,7 +146,7 @@ interface AdminPanelModalProps {
   onCanliYenile?: () => void;
   onApproveNewsTip?: (tip: NewsTipItem, edited?: NewsItem) => void;
   onRejectNewsTip?: (tip: NewsTipItem) => void;
-  onUpdateNews?: (news: NewsItem) => void;
+  onUpdateNews?: (news: NewsItem) => void | Promise<boolean>;
   onDeleteNews: (newsId: string) => void;
   onBroadcastNotification?: (notif: UserNotification) => void;
   onApproveObituary?: (obId: string) => void;
@@ -292,8 +304,26 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const merchantsList = propMerchantsList || localMerchantsList;
 
   // 4. New News Form State
-  const [newsDraft, setNewsDraft] = useState<NewsFormValues>(EMPTY_NEWS_FORM);
+  // Yarım kalan haber taslağı bu cihazda saklanır (uygulama kapansa da kaybolmaz)
+  const [newsDraft, setNewsDraft] = useState<NewsFormValues>(() => haberTaslagiOku() || EMPTY_NEWS_FORM);
+  const [taslakGeriYuklendi, setTaslakGeriYuklendi] = useState(() => haberTaslagiOku() !== null);
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const bos = !newsDraft.title.trim() && !newsDraft.summary.trim() && !newsDraft.content.trim() && !newsDraft.image && !newsDraft.video;
+        if (bos) {
+          localStorage.removeItem(HABER_TASLAK_KEY);
+          return;
+        }
+        const kopya = { ...newsDraft };
+        if (kopya.image.startsWith('data:') && kopya.image.length > 600000) kopya.image = ''; // çok büyük kapak saklanmaz
+        localStorage.setItem(HABER_TASLAK_KEY, JSON.stringify(kopya));
+      } catch {}
+    }, 800);
+    return () => clearTimeout(t);
+  }, [newsDraft]);
   const [newsFormKey, setNewsFormKey] = useState(0);
+  const [newsBusy, setNewsBusy] = useState(false);
   // Vatandaş haber ihbarını yayınlamadan önce düzenleme.
   // DİKKAT: Tüm hook'lar `if (!isOpen) return null` satırından ÖNCE olmalı, yoksa panel açılırken çöker (beyaz ekran).
   const [editingTipId, setEditingTipId] = useState<string | null>(null);
@@ -361,7 +391,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   };
 
   // Actions for News Management
-  const handleCreateNews = () => {
+  const handleCreateNews = async () => {
+    if (newsBusy) return; // çift dokunuşta aynı haber iki kez yayınlanmasın
     const f = newsDraft;
     if (!f.title.trim() || !f.summary.trim()) {
       alert('Lütfen haber başlığı ve kısa özetini doldurunuz.');
@@ -389,12 +420,25 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       readCount: '1 Okunma',
     };
 
-    onAddNewNews(created);
+    // Fotoğraf yüklenip haber kaydedilene kadar beklenir; başarısızsa form silinmez, bildirim gönderilmez
+    setNewsBusy(true);
+    let ok: boolean | void = true;
+    try {
+      ok = await onAddNewNews(created);
+    } catch {
+      ok = false;
+    }
+    setNewsBusy(false);
+    if (ok === false) {
+      showToast('✗ Haber yayınlanamadı. Yazdıklarınız silinmedi; bağlantıyı ve oturumu kontrol edip tekrar deneyin.');
+      return;
+    }
     // "Bildirim olarak gönder" seçiliyse (Son Dakika olsun olmasın) tüm kullanıcılara bildirim gider
     const sendPush = !!f.sendPush;
     if (sendPush) handleBroadcastNewsPush(created, true);
 
     setNewsDraft(EMPTY_NEWS_FORM);
+    setTaslakGeriYuklendi(false);
     setNewsFormKey((k) => k + 1);
     setNewsSuccessToast(true);
     showToast(`✓ Yeni haber "${created.title.slice(0, 22)}..." başarıyla yayınlandı!${sendPush ? ' 📣 Bildirim gönderiliyor…' : ''}`);
@@ -423,7 +467,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     });
   };
 
-  const handleSaveEditNews = (item: NewsItem) => {
+  const handleSaveEditNews = async (item: NewsItem) => {
+    if (newsBusy) return;
     if (!editNewsForm.title.trim() || !editNewsForm.summary.trim()) {
       alert('Lütfen haber başlığı ve kısa özetini doldurunuz.');
       return;
@@ -440,7 +485,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       date: editNewsForm.date.trim() || item.date,
     };
     if (onUpdateNews) {
-      onUpdateNews(updated);
+      setNewsBusy(true);
+      let ok: boolean | void = true;
+      try {
+        ok = await onUpdateNews(updated);
+      } catch {
+        ok = false;
+      }
+      setNewsBusy(false);
+      if (ok === false) {
+        showToast('✗ Haber güncellenemedi. Değişiklikleriniz silinmedi; tekrar deneyin.');
+        return;
+      }
       showToast('✓ Haber başarıyla güncellendi!');
       if (editNewsForm.sendPush) handleBroadcastNewsPush(updated);
     }
@@ -2125,6 +2181,30 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </span>
                 </div>
 
+                {taslakGeriYuklendi && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                    <span className="font-semibold">Yarım kalan haber taslağınız geri yüklendi.</span>
+                    <span className="flex gap-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewsDraft(EMPTY_NEWS_FORM);
+                          setNewsFormKey((k) => k + 1);
+                          setTaslakGeriYuklendi(false);
+                          try {
+                            localStorage.removeItem(HABER_TASLAK_KEY);
+                          } catch {}
+                        }}
+                        className="font-black text-rose-300"
+                      >
+                        Taslağı sil
+                      </button>
+                      <button type="button" onClick={() => setTaslakGeriYuklendi(false)} className="font-black text-neutral-300">
+                        Tamam
+                      </button>
+                    </span>
+                  </div>
+                )}
                 <NewsForm
                   key={newsFormKey}
                   mode="create"
@@ -2132,6 +2212,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   onChange={(patch) => setNewsDraft((prev) => ({ ...prev, ...patch }))}
                   categories={newsCategories}
                   onSubmit={handleCreateNews}
+                  busy={newsBusy}
                   submitLabel="Haberi Yayınla"
                 />
               </div>
@@ -2170,6 +2251,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             onChange={(patch) => setEditNewsForm((prev) => ({ ...prev, ...patch }))}
                             categories={newsCategories}
                             onSubmit={() => handleSaveEditNews(item)}
+                            busy={newsBusy}
                             onCancel={() => setEditingNewsId(null)}
                             submitLabel="Haberi Güncelle & Vitrine Yansıt"
                           />
