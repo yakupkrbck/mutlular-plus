@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { doc as fsDoc, updateDoc, setDoc, arrayUnion, increment, where, or } from 'firebase/firestore';
+import { doc as fsDoc, updateDoc, setDoc, deleteDoc, arrayUnion, increment, where, or, orderBy, limit } from 'firebase/firestore';
 import { db } from './firebase';
 import { useSyncedList } from './services/useSyncedList';
 import {
@@ -19,7 +19,6 @@ import { CanliTvBar } from './components/CanliTvBar';
 import { PopularServices } from './components/PopularServices';
 import { PromoCarBanner } from './components/PromoCarBanner';
 import { CampusCard } from './components/CampusCard';
-import { CouponsSection } from './components/CouponsSection';
 import { CityServices } from './components/CityServices';
 import { OfficialSection } from './components/OfficialSection';
 import { WeatherWidget } from './components/WeatherWidget';
@@ -28,6 +27,7 @@ import { FeaturedClassifieds } from './components/FeaturedClassifieds';
 import { JobsSection } from './components/JobsSection';
 import { FoodSection } from './components/FoodSection';
 import { BottomNav, NavTab } from './components/BottomNav';
+import { analitikBaslat, analitikKimlik, analitikOlay, analitikSayfa, esnafOlay, icerikGoruntule } from './services/analitikService';
 import { AlimSatimScreen } from './components/AlimSatimScreen';
 import { HaberScreen } from './components/HaberScreen';
 import { HizmetScreen } from './components/HizmetScreen';
@@ -73,6 +73,7 @@ import { EBelediyeModal } from './components/modals/EBelediyeModal';
 import { SaglikOcagiModal } from './components/modals/SaglikOcagiModal';
 import { MuhtarlikModal } from './components/modals/MuhtarlikModal';
 import { KesintilerModal, type KesintiModalTab } from './components/modals/KesintilerModal';
+import { KesintiUyariModal } from './components/KesintiUyariModal';
 import { QuickActionSheet } from './components/modals/QuickActionSheet';
 import { AdminPanelModal } from './components/modals/AdminPanelModal';
 import { EsnafPaneliModal } from './components/modals/EsnafPaneliModal';
@@ -149,9 +150,11 @@ import { PLACEHOLDER_IMG } from './utils/placeholder';
 import { hizmetAlaniId, HizmetAlani } from './data/hizmetAlanlari';
 import { syncUstaFields } from './services/hizmetAlanlari';
 import { isNative, exitNativeApp } from './native';
-import { PermissionPrompt } from './components/modals/PermissionPrompt';
-import { refreshPushIfGranted, sendBroadcastPush, initNativePushClickListener } from './services/pushService';
-import { getLocationPermissionState, requestLocation, wasLocationAsked } from './services/locationService';
+import { refreshPushIfGranted, askNotificationPermission, sendBroadcastPush, broadcastSummary, initNativePushClickListener, getNotificationState, type BroadcastOptions } from './services/pushService';
+import { markSeen, isTrackedNotification } from './services/bildirimIstatistikService';
+import { getLocationPermissionState, requestLocation, getCachedLocation } from './services/locationService';
+import { izinDurumunuKaydet } from './services/izinKayit';
+
 import { uploadFile } from './services/uploadService';
 import { notifyEvent, unregisterPush, resyncPushTopics, scanKesintiNow } from './services/pushService';
 
@@ -164,6 +167,11 @@ export default function App() {
     }
     return 'anasayfa';
   });
+
+  // Adresle doğrudan açılan ekran (/canliyayin, /muhtarlik, /kesintiler, /isilanlari)
+  const [initialModal] = useState(() =>
+    typeof window !== 'undefined' ? parseCurrentPath(window.location.pathname).modal : undefined
+  );
 
   // Register Android Service Worker on mount
   useEffect(() => {
@@ -225,6 +233,7 @@ export default function App() {
   const visKey = `${myUid || 'anon'}-${isContentStaff}`;
 
   const handleSuccessLogin = (profile: UserProfile) => {
+    analitikOlay('funnel_giris_gonder');
     setUserProfile(profile);
     setIsLoggedIn(true);
     setIsLoginOpen(false);
@@ -306,13 +315,24 @@ export default function App() {
   );
 
   // Kişisel bildirimler (plus_users/{uid}/bildirimler) + yönetim duyuruları (plus_duyurular)
+  // Liste sınırsız büyümesin: en yeni N bildirim okunur; "Daha eski" ile N artar
+  const [bildirimLimit, setBildirimLimit] = useState(50);
   const [personalNotifs, setUserNotifications] = useSyncedList<UserNotification>(
     `plus_users/${myUid || '_'}/bildirimler`,
-    { enabled: !!myUid }
+    {
+      enabled: !!myUid,
+      key: `${myUid}-${bildirimLimit}`,
+      constraints: [orderBy('createdAtMs', 'desc'), limit(bildirimLimit)],
+    }
   );
   const [announcements, setAnnouncements] = useSyncedList<UserNotification>('plus_duyurular', {
     enabled: !!myUid,
+    key: `${myUid}-${bildirimLimit}`,
+    constraints: [orderBy('createdAtMs', 'desc'), limit(bildirimLimit)],
   });
+  // Tarih damgası olmayan yeni bildirim sorguda kaybolmasın: eklerken damgala
+  const addPersonalNotif = (n: UserNotification) =>
+    setUserNotifications((prev) => [{ ...n, createdAtMs: n.createdAtMs || Date.now() }, ...prev]);
   const [readAnn, setReadAnn] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('mutlular_read_announcements') || '[]');
@@ -329,8 +349,9 @@ export default function App() {
   });
   useEffect(() => {
     try {
-      localStorage.setItem('mutlular_read_announcements', JSON.stringify(readAnn));
-      localStorage.setItem('mutlular_hidden_announcements', JSON.stringify(hiddenAnn));
+      // Sonsuz büyümesin: en çok 200 kimlik tutulur
+      localStorage.setItem('mutlular_read_announcements', JSON.stringify(readAnn.slice(-200)));
+      localStorage.setItem('mutlular_hidden_announcements', JSON.stringify(hiddenAnn.slice(-200)));
     } catch {}
   }, [readAnn, hiddenAnn]);
   const userNotifications = useMemo<UserNotification[]>(
@@ -339,10 +360,32 @@ export default function App() {
         ...personalNotifs,
         ...announcements
           .filter((a) => !hiddenAnn.includes(a.id))
+          // 14 günden eski duyurular listede gösterilmez
+          .filter((a) => !a.createdAtMs || Date.now() - a.createdAtMs < 14 * 86400000)
+          // Rolü uymayan (ör. yalnız yönetime giden) duyurular başkalarında görünmez
+          .filter((a) => {
+            const h = a.hedef;
+            if (!h || h === 'herkes') return true;
+            if (currentRole === 'yonetici') return true;
+            if (h === 'yonetim') return currentRole === 'editor';
+            if (h === 'muhtar') return currentRole === 'muhtar';
+            if (h === 'esnaf') return currentRole === 'esnaf';
+            return false;
+          })
           .map((a) => ({ ...a, read: readAnn.includes(a.id) })),
       ].sort((a: any, b: any) => (b.createdAtMs || 0) - (a.createdAtMs || 0)),
-    [personalNotifs, announcements, readAnn, hiddenAnn]
+    [personalNotifs, announcements, readAnn, hiddenAnn, currentRole]
   );
+
+  // 30 günden eski kişisel bildirimler oturum başına bir kez sessizce silinir
+  const eskiTemizlendi = useRef(false);
+  useEffect(() => {
+    if (eskiTemizlendi.current || !myUid || !personalNotifs.length) return;
+    eskiTemizlendi.current = true;
+    const sinir = Date.now() - 30 * 86400000;
+    const eskiler = personalNotifs.filter((n) => n.createdAtMs && n.createdAtMs < sinir);
+    if (eskiler.length) setUserNotifications((prev) => prev.filter((n) => !(n.createdAtMs && n.createdAtMs < sinir)));
+  }, [myUid, personalNotifs]);
 
   // Senkron/yetki hataları için bildirim şeridi
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
@@ -362,9 +405,11 @@ export default function App() {
     };
     window.addEventListener('mp-load-error', onErr);
     window.addEventListener('mp-load-ok', onOk);
+    window.addEventListener('mp-load-clear', onOk);
     return () => {
       window.removeEventListener('mp-load-error', onErr);
       window.removeEventListener('mp-load-ok', onOk);
+      window.removeEventListener('mp-load-clear', onOk);
     };
   }, []);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -382,7 +427,7 @@ export default function App() {
   const [isVefatOpen, setIsVefatOpen] = useState(false);
   const [isEBelediyeOpen, setIsEBelediyeOpen] = useState(false);
   const [isSaglikOcagiOpen, setIsSaglikOcagiOpen] = useState(false);
-  const [isMuhtarlikOpen, setIsMuhtarlikOpen] = useState(false);
+  const [isMuhtarlikOpen, setIsMuhtarlikOpen] = useState(initialModal === 'muhtarlik');
   const [muhtarlikInitialTab, setMuhtarlikInitialTab] = useState<'iletisim' | 'talep' | 'basvurular' | 'evrak' | 'rehber'>('iletisim');
   const [muhtarlikApplications, setMuhtarlikApplications] = useSyncedList<MuhtarlikApplication>('plus_muhtarlik', {
     enabled: !!myUid,
@@ -390,14 +435,15 @@ export default function App() {
     key: `${myUid}-${isMuhtarlikStaff}`,
     constraints: isMuhtarlikStaff || !myUid ? [] : [where('ownerUid', '==', myUid)],
   });
-  const [isKesintilerOpen, setIsKesintilerOpen] = useState(false);
+  const [isKesintilerOpen, setIsKesintilerOpen] = useState(initialModal === 'kesintiler');
   const [vefatModalInitialTab, setVefatModalInitialTab] = useState<'vitrin' | 'ilan-ver' | 'onay-bekleyenler'>('vitrin');
   const [isQuickActionOpen, setIsQuickActionOpen] = useState(false);
   const [isEsnafPaneliOpen, setIsEsnafPaneliOpen] = useState(false);
   const [isUstaPaneliOpen, setIsUstaPaneliOpen] = useState(false);
   const [isEditorPanelOpen, setIsEditorPanelOpen] = useState(false);
   const [isMahalleSakiniPaneliOpen, setIsMahalleSakiniPaneliOpen] = useState(false);
-  const [isJobsModalOpen, setIsJobsModalOpen] = useState(false);
+  const [residentInitialTab, setResidentInitialTab] = useState<'ozet' | 'muhtarlik' | undefined>(undefined);
+  const [isJobsModalOpen, setIsJobsModalOpen] = useState(initialModal === 'isler');
 
   // --- Giriş zorunluluğu: giriş yapmadan yalnızca gezilebilir, hiçbir şey paylaşılamaz ---
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
@@ -497,7 +543,7 @@ export default function App() {
     [jobList, jobApplications, blockedUids]
   );
 
-  const [obituaryList, setObituaryList] = useSyncedList<ObituaryItem>('plus_vefat', {
+  const [obituaryList, setObituaryList, obituaryReady] = useSyncedList<ObituaryItem>('plus_vefat', {
     stampOwner: true,
     key: visKey,
     constraints: approvedOrMine('status'),
@@ -538,12 +584,74 @@ export default function App() {
   });
 
   // Vatandaş haber ihbarları: gönderen kendi ihbarını, yönetim hepsini görür
-  const [newsTipList, setNewsTipList] = useSyncedList<NewsTipItem>('plus_haber_ihbar', {
+  const [newsTipList, setNewsTipList, newsTipReady] = useSyncedList<NewsTipItem>('plus_haber_ihbar', {
     enabled: !!myUid,
     stampOwner: true,
     key: `${myUid}-${isContentStaff}`,
     constraints: isContentStaff || !myUid ? [] : [where('ownerUid', '==', myUid)],
   });
+
+  // Yönetim/editör: giriş yapınca (ve yeni içerik gelince) onay bekleyenlerin özeti
+  // Bildirim Merkezi'ne yazılır, ekranda kısa uyarı gösterilir.
+  const pendingSummary = useMemo(
+    () => ({
+      ilan: pendingClassifieds.length,
+      vefat: obituaryList.filter((o) => o.status === 'pending').length,
+      esnaf: merchantsList.filter((m) => m.status === 'pending').length,
+      ihbar: newsTipList.filter((t) => t.status === 'pending').length,
+      kesinti: kesintiOnay.filter((k) => k.status === 'bekliyor').length,
+    }),
+    [pendingClassifieds, obituaryList, merchantsList, newsTipList, kesintiOnay]
+  );
+  const pendingSigRef = useRef('');
+  const pendingTotalRef = useRef(0);
+  useEffect(() => {
+    if (!isContentStaff || !myUid) {
+      pendingSigRef.current = '';
+      pendingTotalRef.current = 0;
+      return;
+    }
+    // Listeler ilk kez yüklenmeden sayma (yarım sayıyla bildirim vermemek için)
+    if (!(adsReady && merchantsReady && obituaryReady && newsTipReady)) return;
+    const parts: string[] = [];
+    if (pendingSummary.vefat) parts.push(`${pendingSummary.vefat} cenaze/vefat ilanı`);
+    if (pendingSummary.ilan) parts.push(`${pendingSummary.ilan} mahalle ilanı`);
+    if (pendingSummary.esnaf) parts.push(`${pendingSummary.esnaf} esnaf başvurusu`);
+    if (pendingSummary.ihbar) parts.push(`${pendingSummary.ihbar} haber ihbarı`);
+    if (pendingSummary.kesinti) parts.push(`${pendingSummary.kesinti} kesinti bildirimi`);
+    const total =
+      pendingSummary.vefat + pendingSummary.ilan + pendingSummary.esnaf + pendingSummary.ihbar + pendingSummary.kesinti;
+    const sig = `${myUid}:${parts.join('|')}`;
+    if (sig === pendingSigRef.current) return;
+    const first = pendingSigRef.current === '';
+    const grew = total > pendingTotalRef.current;
+    pendingSigRef.current = sig;
+    pendingTotalRef.current = total;
+    const bildirimRef = fsDoc(db, 'plus_users', myUid, 'bildirimler', 'bekleyen-onay');
+    if (total === 0) {
+      deleteDoc(bildirimRef).catch(() => {});
+      return;
+    }
+    const mesaj = `${parts.join(', ')} onayınızı bekliyor.`;
+    const now = Date.now();
+    const d = new Date(now);
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    setDoc(bildirimRef, {
+      id: 'bekleyen-onay',
+      type: 'sistem',
+      title: 'Onay bekleyen içerikler var',
+      message: mesaj,
+      date: `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`,
+      read: false,
+      actionTab: 'onay_bekleyen',
+      createdAtMs: now,
+      sender: 'Mutlular Plus',
+    }).catch(() => {});
+    // Giriş anında ve yeni içerik geldiğinde uyar; onaylayıp sayı azalınca sessiz kal
+    if (first || grew) {
+      window.dispatchEvent(new CustomEvent('mp-info', { detail: `Onay bekleyen: ${parts.join(', ')}.` }));
+    }
+  }, [isContentStaff, myUid, pendingSummary, adsReady, merchantsReady, obituaryReady, newsTipReady]);
 
   // Mahalle anketleri: herkes okur, giriş yapan oy verir (oy sunucuda atomik sayılır)
   const polls = usePolls();
@@ -553,8 +661,10 @@ export default function App() {
   const secim = useSecim();
   const [isSecimOpen, setIsSecimOpen] = useState(false);
   // YouTube canlı yayın: vitrinde gösterilir, dokununca tam ekran açılır
-  const { ayar: canliAyar, durum: canli, otomatik: canliOtomatik, yenile: canliYenile } = useCanliYayin();
-  const [isCanliOpen, setIsCanliOpen] = useState(false);
+  const { ayar: canliAyar, durum: canli, otomatik: canliOtomatik, yenile: canliYenile, hazir: canliHazir } = useCanliYayin();
+  const [isCanliOpen, setIsCanliOpen] = useState(initialModal === 'canli');
+  // /canliyayin adresiyle açıldıysa yayın olmasa da ekran açık kalır ("yayın yok" yazar); kullanıcı kapatınca normale döner
+  const canliDeepRef = useRef(initialModal === 'canli');
   // Yayın varsa canlı yayın ekranını aç; yoksa kısa bilgi ver
   const openCanliYayin = () => {
     if (canli.live) setIsCanliOpen(true);
@@ -564,7 +674,7 @@ export default function App() {
   const canliAnahtar = yayinAnahtari(canli);
   useEffect(() => {
     if (!canliAnahtar) {
-      setIsCanliOpen(false);
+      if (!canliDeepRef.current) setIsCanliOpen(false);
       return;
     }
     let gorulen = '';
@@ -615,6 +725,7 @@ export default function App() {
       const ok = await setNewsTipList((prev) => [item, ...prev]);
       if (!ok) return { ok: false, error: 'İhbar kaydedilemedi. Bağlantınızı kontrol edip tekrar deneyin.' };
       notifyEvent('haber-ihbar', { id: item.id });
+      analitikOlay('funnel_ihbar_gonder');
       return { ok: true };
     } catch (e: any) {
       return { ok: false, error: e?.message || 'Fotoğraflar yüklenemedi.' };
@@ -692,8 +803,64 @@ export default function App() {
 
   // Haber açıldığında okunma sayılır (uygulama içi tıklama, bildirim ve Instagram/WhatsApp bağlantısı dahil)
   useEffect(() => {
-    if (selectedNews?.id) recordView(selectedNews.id);
+    if (selectedNews?.id) {
+      recordView(selectedNews.id);
+      icerikGoruntule('haber', selectedNews.id, selectedNews.title, selectedNews.category);
+    }
   }, [selectedNews?.id]);
+
+  // Anonim kullanım analitiği (yönetim paneli /yonetimpaneli için): oturum, sekme, içerik ilgisi
+  useEffect(() => {
+    analitikBaslat();
+  }, []);
+  useEffect(() => {
+    analitikKimlik(
+      userProfile?.uid ? { uid: userProfile.uid, rol: userProfile.role, giris: userProfile.loginMethod || 'form' } : null
+    );
+  }, [userProfile?.uid, userProfile?.role]);
+  useEffect(() => {
+    analitikOlay('sekme_' + currentTab);
+  }, [currentTab]);
+  useEffect(() => {
+    if (selectedAd?.id) icerikGoruntule('ilan', String(selectedAd.id), (selectedAd as any).title || '', (selectedAd as any).category);
+  }, [selectedAd?.id]);
+  useEffect(() => {
+    if (selectedRestaurant?.id) esnafOlay(String(selectedRestaurant.id), 'goruntule');
+  }, [selectedRestaurant?.id]);
+  useEffect(() => {
+    if (selectedRestaurant?.id)
+      icerikGoruntule('esnaf', String(selectedRestaurant.id), (selectedRestaurant as any).name || '', (selectedRestaurant as any).category);
+  }, [selectedRestaurant?.id]);
+  const acikModulAdi = isCanliOpen
+    ? 'canli'
+    : isVefatOpen
+    ? 'vefat'
+    : isKesintilerOpen
+    ? 'kesintiler'
+    : isMuhtarlikOpen
+    ? 'muhtarlik'
+    : isJobsModalOpen
+    ? 'isler'
+    : isPharmacyOpen
+    ? 'eczane'
+    : isBusOpen
+    ? 'ulasim'
+    : '';
+  useEffect(() => {
+    if (acikModulAdi) analitikOlay('modul_' + acikModulAdi);
+  }, [acikModulAdi]);
+  // Huniler (funnel): ekranın açılması ve işlemin tamamlanması ayrı sayılır; panelde "açan → tamamlayan" oranı görünür
+  useEffect(() => { if (isQuoteWizardOpen) analitikOlay('funnel_hizmet_ac'); }, [isQuoteWizardOpen]);
+  useEffect(() => { if (isMarketListingOpen) analitikOlay('funnel_ilan_ac'); }, [isMarketListingOpen]);
+  useEffect(() => { if (isNewsTipOpen) analitikOlay('funnel_ihbar_ac'); }, [isNewsTipOpen]);
+  useEffect(() => { if (isDavetOpen) analitikOlay('funnel_davet_ac'); }, [isDavetOpen]);
+  useEffect(() => { if (isLoginOpen) analitikOlay('funnel_giris_ac'); }, [isLoginOpen]);
+  useEffect(() => { if (isBusinessRegisterOpen) analitikOlay('funnel_esnaf_ac'); }, [isBusinessRegisterOpen]);
+  useEffect(() => { if (isVefatOpen) analitikOlay('funnel_vefat_ac'); }, [isVefatOpen]);
+  // Şu an hangi ekranda: açık modül varsa o, yoksa sekme (anasayfa, haber, alim-satim, yemek, hizmet, profil)
+  useEffect(() => {
+    analitikSayfa(acikModulAdi || currentTab);
+  }, [acikModulAdi, currentTab]);
 
   // Generic Info Modal
   const [genericModalData, setGenericModalData] = useState<{
@@ -799,9 +966,21 @@ export default function App() {
   // Özel olmayan bildirim hedefleri (sekmeler, paneller)
   const handleGenericNotificationNav = (tab?: string, subTab?: string) => {
     if (!tab) return;
-    if (tab === 'muhtar_paneli' || tab === 'muhtarlik') {
+    if (tab === 'muhtarlik_talebim') {
+      // Talep sahibi: cevabı kendi "Muhtarlık" sekmesinde görür; muhtar/yönetici ise masaya gider
+      if (currentRole === 'muhtar' || currentRole === 'yonetici') {
+        setMuhtarlikInitialTab('basvurular');
+        setIsMuhtarlikOpen(true);
+      } else {
+        setResidentInitialTab('muhtarlik');
+        setIsMahalleSakiniPaneliOpen(true);
+      }
+    } else if (tab === 'muhtar_paneli' || tab === 'muhtarlik') {
       setMuhtarlikInitialTab('basvurular');
       setIsMuhtarlikOpen(true);
+    } else if (tab === 'onay_bekleyen') {
+      if (currentRole === 'yonetici') setIsAdminOpen(true);
+      else setIsEditorPanelOpen(true);
     } else if (tab === 'canli_yayin') {
       openCanliYayin();
     } else if (tab === 'vefat') {
@@ -826,6 +1005,8 @@ export default function App() {
     initNativePushClickListener();
     const onClick = (e: Event) => {
       const p: any = (e as CustomEvent).detail || {};
+      if (p.nid) markSeen(String(p.nid), 'push');
+      analitikOlay('bildirim_dokundu');
       if (specialNavRef.current(p.actionTab, p.subTab, p.relatedId, p.title)) return;
       genericNavRef.current(p.actionTab, p.subTab);
     };
@@ -843,6 +1024,8 @@ export default function App() {
       const actionParam = params.get('action');
       const relatedParam = params.get('relatedId');
       const titleParam = params.get('nt');
+      const nidParam = params.get('nid');
+      if (nidParam) markSeen(nidParam, 'push');
 
       if (actionParam === 'ulasim') {
         setIsBusOpen(true);
@@ -868,6 +1051,7 @@ export default function App() {
       const messageHandler = (event: MessageEvent) => {
         if (event.data && event.data.type === 'NOTIFICATION_CLICKED') {
           const payload = event.data.payload || {};
+          if (payload.nid) markSeen(String(payload.nid), 'push');
           const actionTab = payload.actionTab;
           const subTab = payload.subTab;
 
@@ -965,11 +1149,21 @@ export default function App() {
   const isInitialUrlSync = useRef(true);
   useEffect(() => {
     if (deepLinkRef.current) return; // paylaşılan bağlantı çözülene kadar adresi değiştirme
+    const activeModal = isCanliOpen
+      ? 'canli'
+      : isMuhtarlikOpen
+      ? 'muhtarlik'
+      : isKesintilerOpen
+      ? 'kesintiler'
+      : isJobsModalOpen
+      ? 'isler'
+      : undefined;
     const { path, title } = generateCanonicalPath({
       tab: currentTab,
       selectedRestaurant,
       selectedNews,
       selectedAd,
+      modal: activeModal,
     });
 
     if (isInitialUrlSync.current) {
@@ -978,7 +1172,7 @@ export default function App() {
     } else {
       syncUrlToBrowser(path, title, false); // Kullanıcı etkileşimlerinde pushState ile geçmişe yaz
     }
-  }, [currentTab, selectedRestaurant, selectedNews, selectedAd, deepLinkTick]);
+  }, [currentTab, selectedRestaurant, selectedNews, selectedAd, deepLinkTick, isCanliOpen, isMuhtarlikOpen, isKesintilerOpen, isJobsModalOpen]);
 
   // Action Handlers
   const handleOpenSearchWithQuery = (q: string) => {
@@ -1052,7 +1246,7 @@ export default function App() {
       sender: newJob.company,
       actionTab: 'hizmet',
     };
-    setUserNotifications((prev) => [notif, ...prev]);
+    addPersonalNotif(notif);
   };
 
   const handleApplyJobToSystem = (jobId: string, application: JobApplication) => {
@@ -1077,6 +1271,7 @@ export default function App() {
     // Yönetim ilanı doğrudan yayınlar; diğer kullanıcıların ilanları onay bekler
     setClassifiedList((prev) => [{ ...newAd, status: isContentStaff ? 'approved' : 'pending' }, ...prev]).then((ok) => {
       // Onay bekleyen ilan için yönetime bildirim gider
+      if (ok) analitikOlay('funnel_ilan_gonder');
       if (ok && !isContentStaff) notifyEvent('ilan-bekliyor', { id: newAd.id });
     });
   };
@@ -1096,6 +1291,16 @@ export default function App() {
     newStatus: MuhtarlikApplication['status'],
     notes?: string
   ) => {
+    const hedef = muhtarlikApplications.find((a) => a.id === id);
+    const metin = (notes || '').trim();
+    const yeniCevap = notes !== undefined && metin !== '' && metin !== (hedef?.officialNotes || '').trim();
+    const simdi = Date.now();
+    const durumAd: Record<MuhtarlikApplication['status'], string> = {
+      bekliyor: 'beklemede',
+      inceleniyor: 'inceleniyor',
+      belediyeye_iletildi: 'Belediyeye iletildi',
+      tamamlandi: 'çözüldü',
+    };
     setMuhtarlikApplications((prev) =>
       prev.map((item) =>
         item.id === id
@@ -1103,17 +1308,46 @@ export default function App() {
               ...item,
               status: newStatus,
               officialNotes: notes !== undefined ? notes : item.officialNotes,
-              updatedAt: 'Az önce',
+              updatedAt: new Date(simdi).toLocaleString('tr-TR', { dateStyle: 'short', timeStyle: 'short' }),
+              ...(yeniCevap ? { repliedAtMs: simdi, repliedBy: userProfile?.name || 'Muhtarlık' } : {}),
             }
           : item
       )
     ).then((ok) => {
-      // Başvuru sahibine "başvurunuz güncellendi" bildirimi gider
-      if (ok) notifyEvent('muhtarlik-durum', { id });
+      if (!ok) return;
+      // Telefona push (Worker)
+      notifyEvent('muhtarlik-durum', { id });
+      // Uygulama içi bildirim: talep sahibinin bildirim kutusuna doğrudan yazılır (Worker'a bağlı değil)
+      if (hedef?.ownerUid && hedef.ownerUid !== myUid) {
+        const nid = `muhtarlik-${id}-${simdi}`.replace(/[^A-Za-z0-9_-]/g, '_');
+        const d = new Date(simdi);
+        const p2 = (n: number) => String(n).padStart(2, '0');
+        const ilkSatir = metin.split('\n')[0].slice(0, 140);
+        setDoc(fsDoc(db, 'plus_users', hedef.ownerUid, 'bildirimler', nid), {
+          id: nid,
+          type: 'muhtarlik',
+          title: yeniCevap ? 'Muhtarınız talebinizi yanıtladı' : 'Muhtarlık talebiniz güncellendi',
+          message: yeniCevap ? ilkSatir : `Talebinizin durumu: ${durumAd[newStatus]}.`,
+          date: `${p2(d.getDate())}.${p2(d.getMonth() + 1)}.${d.getFullYear()} ${p2(d.getHours())}:${p2(d.getMinutes())}`,
+          read: false,
+          relatedId: id,
+          actionTab: 'muhtarlik_talebim',
+          createdAtMs: simdi,
+          sender: 'Mahalle Muhtarlığı',
+        }).catch(() => {});
+      }
     });
   };
 
   const isAnnouncementId = (id: string) => announcements.some((a) => a.id === id);
+
+  // Bildirim Merkezi açıkken yönetim bildirimleri "gördü" olarak sayılır (kişi başı bir kez)
+  useEffect(() => {
+    if (!myUid || currentTab !== 'profil' || profileSubTab !== 'bildirimler') return;
+    announcements.forEach((a) => {
+      if (isTrackedNotification(a.id)) markSeen(a.id, 'liste');
+    });
+  }, [myUid, currentTab, profileSubTab, announcements]);
 
   const handleMarkAsRead = (id: string) => {
     if (isAnnouncementId(id)) {
@@ -1165,15 +1399,11 @@ export default function App() {
     setClassifiedList((prev) => prev.filter((item) => item.id !== adId));
   };
 
-  const handleAdminAddNewNews = (newNews: NewsItem) => {
-    setNewsList((prev) => [newNews, ...prev]);
-  };
+  // Yazma tamamlanana kadar (fotoğraf yükleme + kayıt) bekleyebilsin diye sonucu (true/false) döndürür
+  const handleAdminAddNewNews = (newNews: NewsItem) => setNewsList((prev) => [newNews, ...prev]);
 
-  const handleAdminUpdateNews = (updatedNews: NewsItem) => {
-    setNewsList((prev) =>
-      prev.map((item) => (item.id === updatedNews.id ? updatedNews : item))
-    );
-  };
+  const handleAdminUpdateNews = (updatedNews: NewsItem) =>
+    setNewsList((prev) => prev.map((item) => (item.id === updatedNews.id ? updatedNews : item)));
 
   const handleAdminDeleteNews = (newsId: string) => {
     setNewsList((prev) => prev.filter((item) => item.id !== newsId));
@@ -1181,7 +1411,11 @@ export default function App() {
 
   const handleAddNewObituary = (newOb: ObituaryItem) => {
     if (requireLogin('Vefat ilanı vermek için giriş yapmalısınız.')) return;
-    setObituaryList((prev) => [newOb, ...prev]);
+    setObituaryList((prev) => [newOb, ...prev]).then((ok) => {
+      // Onay bekleyen vefat ilanı yönetime bildirilir
+      if (ok) analitikOlay('funnel_vefat_gonder');
+      if (ok && newOb.status === 'pending') notifyEvent('vefat-bekliyor', { id: newOb.id });
+    });
   };
 
   const handleApproveObituary = async (obId: string) => {
@@ -1307,6 +1541,7 @@ export default function App() {
   };
 
   const handleRegisterBusiness = (data: RegisteredBusinessPayload) => {
+    analitikOlay('funnel_esnaf_gonder');
     const initialProducts: StoreShowcaseProduct[] = [];
     const storeUid = userProfile?.uid || authUidRef.current;
 
@@ -1532,6 +1767,7 @@ export default function App() {
     setUserQuotes((prev) => [formattedRequest, ...prev]).then((ok) => {
       // Talep kaydedilince YALNIZCA o hizmet alanındaki ustalara bildirim gider
       if (ok) {
+        analitikOlay('funnel_hizmet_gonder');
         notifyEvent('talep-olustu', { id: formattedRequest.id });
         window.dispatchEvent(new CustomEvent('mp-info', { detail: 'Talebiniz yayınlandı; alandaki ustalara bildirildi.' }));
       }
@@ -1609,8 +1845,8 @@ export default function App() {
   // ---------------------------------------------------------------------------
   // Giriş sonrası izinler: bildirim + konum. İzin verilmişse sessizce yenilenir.
   // ---------------------------------------------------------------------------
-  const [isPermPromptOpen, setIsPermPromptOpen] = useState(false);
-  const [permNeeds, setPermNeeds] = useState<{ notif: boolean; loc: boolean }>({ notif: false, loc: false });
+  const bildirimSorulduRef = useRef(false);
+  const konumSorulduRef = useRef(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const showInfo = (msg: string) => {
     setInfoMsg(msg);
@@ -1624,38 +1860,53 @@ export default function App() {
   }, []);
 
   /** Yönetim: tüm kayıtlı cihazlara gerçek push gönderir */
-  const handleBroadcastPush = (title: string, body: string, actionTab = 'profil', relatedId?: string, subTab?: string) => {
-    sendBroadcastPush(title, body, actionTab, relatedId, subTab).then((r) => {
-      if (r.ok) showInfo('Bildirim tüm cihazlara gönderildi.');
-      else
-        window.dispatchEvent(new CustomEvent('mp-sync-error', { detail: `Cihaz bildirimi gönderilemedi: ${r.error}` }));
+  const handleBroadcastPush = (
+    title: string,
+    body: string,
+    actionTab = 'profil',
+    relatedId?: string,
+    subTab?: string,
+    opts?: BroadcastOptions
+  ) => {
+    sendBroadcastPush(title, body, actionTab, relatedId, subTab, opts).then((r) => {
+      if (r.ok) showInfo(broadcastSummary(r));
+      else window.dispatchEvent(new CustomEvent('mp-sync-error', { detail: broadcastSummary(r) }));
     });
   };
 
+  // Bildirim: izni olmayan her cihazdan (üye olsun olmasın) her ziyarette standart sistem penceresiyle istenir.
+  // Konum: yalnızca üye (giriş yapmış) kişiden istenir. Özel pencere yok; doğrudan telefonun/tarayıcının izin penceresi çıkar.
   useEffect(() => {
-    if (!isLoggedIn || !myUid) return;
     let alive = true;
-    (async () => {
-      const notif = getAndroidNotificationPermission();
-      // Yerel (Capacitor) uygulamada Notification API yoktur; izin kontrolünü refreshPushIfGranted kendisi yapar
-      refreshPushIfGranted();
-      const loc = await getLocationPermissionState();
-      if (loc === 'granted') requestLocation().catch(() => {});
+    // Açılış ekranı/oturum yerleşsin diye kısa bekleme
+    const timer = setTimeout(() => {
+      (async () => {
+        const notif = await getNotificationState();
+        // İzin zaten verilmişse cihaz (üye olsun olmasın) sessizce kaydedilir/yenilenir
+        refreshPushIfGranted();
+        const loc = await getLocationPermissionState();
+        if (loc === 'granted') requestLocation().catch(() => {});
 
-      const needNotif = notif === 'default';
-      const needLoc = loc === 'prompt' || (loc === 'unknown' && !wasLocationAsked());
-      let dismissedAt = 0;
-      try {
-        dismissedAt = Number(localStorage.getItem('mp_perm_dismissed_at') || 0);
-      } catch {}
-      const recently = Date.now() - dismissedAt < 3 * 24 * 60 * 60 * 1000;
-      if (alive && (needNotif || needLoc) && !recently) {
-        setPermNeeds({ notif: needNotif, loc: needLoc });
-        setIsPermPromptOpen(true);
-      }
-    })();
+        if (alive && !bildirimSorulduRef.current && notif !== 'granted' && notif !== 'unsupported') {
+          bildirimSorulduRef.current = true;
+          try {
+            await askNotificationPermission();
+          } catch {}
+        }
+        const konumGerek =
+          loc === 'prompt' || loc === 'denied' || (loc === 'unknown' && !getCachedLocation(365 * 24 * 60 * 60 * 1000));
+        if (alive && isLoggedIn && !konumSorulduRef.current && konumGerek) {
+          konumSorulduRef.current = true;
+          try {
+            await requestLocation();
+          } catch {}
+        }
+        izinDurumunuKaydet();
+      })();
+    }, 1200);
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, [isLoggedIn, myUid]);
 
@@ -1705,10 +1956,6 @@ export default function App() {
   };
 
   const handleBackPress = () => {
-    if (isPermPromptOpen) {
-      setIsPermPromptOpen(false);
-      return;
-    }
     const overlayOpen =
       isAdminOpen ||
     isSearchOpen ||
@@ -1813,14 +2060,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-neutral-200/90 text-neutral-800 flex flex-col items-center justify-start antialiased py-0 sm:py-4">
-      {/* Giriş sonrası bildirim ve konum izinleri */}
-      <PermissionPrompt
-        isOpen={isPermPromptOpen}
-        needNotif={permNeeds.notif}
-        needLoc={permNeeds.loc}
-        onClose={() => setIsPermPromptOpen(false)}
-      />
-
       {/* Bilgi mesajı (başarılı işlem) */}
       {infoMsg && (
         <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[100] max-w-[92vw] bg-emerald-600 text-white text-[12px] font-bold px-4 py-2.5 rounded-2xl shadow-xl">
@@ -1868,7 +2107,7 @@ export default function App() {
         </div>
       )}
       {/* Top Preview Bar for Desktop */}
-      <div className="hidden sm:flex items-center justify-between w-full max-w-md px-4 py-1.5 mb-2 bg-neutral-900 text-white rounded-xl shadow-md text-xs font-semibold">
+      <div className="hidden sm:flex md:hidden items-center justify-between w-full max-w-md px-4 py-1.5 mb-2 bg-neutral-900 text-white rounded-xl shadow-md text-xs font-semibold">
         <div className="flex items-center gap-2">
           <Smartphone className="w-4 h-4 text-rose-400" />
           <span>Mutlular Plus • Mobil Görünüm</span>
@@ -1880,33 +2119,12 @@ export default function App() {
       </div>
 
       {/* Main App Container */}
-      <div className="w-full max-w-md bg-neutral-100 min-h-screen sm:min-h-[920px] sm:rounded-[36px] sm:shadow-2xl sm:border-[6px] sm:border-neutral-900 overflow-hidden flex flex-col relative transition-all duration-300">
+      <div className="w-full max-w-md md:max-w-[calc(46rem+88px)] md:pl-[88px] bg-neutral-100 min-h-screen sm:min-h-[920px] md:min-h-screen sm:rounded-[36px] md:rounded-none sm:shadow-2xl md:shadow-[0_0_40px_rgba(0,0,0,0.08)] sm:border-[6px] md:border-0 sm:border-neutral-900 overflow-hidden flex flex-col relative transition-all duration-300">
         {/* Android Native Heads-Up Push Notification Banner */}
         <AndroidHeadsUpNotification
           onNavigateTab={(tab, subTab, relatedId, title) => {
             if (handleSpecialNotificationNav(tab, subTab, relatedId, title)) return;
-            if (tab === 'muhtar_paneli' || tab === 'muhtarlik') {
-              setMuhtarlikInitialTab('basvurular');
-              setIsMuhtarlikOpen(true);
-            } else if (tab === 'canli_yayin') {
-              openCanliYayin();
-            } else if (tab === 'vefat') {
-              setIsVefatOpen(true);
-            } else if (tab === 'tekliflerim') {
-              setCurrentTab('profil');
-              setProfileSubTab('tekliflerim');
-            } else if (tab === 'hizmet') {
-              setCurrentTab('hizmet');
-            } else if (tab === 'haber' || tab === 'haberler') {
-              setCurrentTab('haber');
-            } else if (tab === 'alim_satim' || tab === 'alim-satim') {
-              setCurrentTab('alim-satim');
-            } else {
-              setCurrentTab(tab as NavTab);
-              if (subTab && (subTab === 'tekliflerim' || subTab === 'bildirimler' || subTab === 'profil')) {
-                setProfileSubTab(subTab);
-              }
-            }
+            handleGenericNotificationNav(tab, subTab);
           }}
         />
 
@@ -1941,7 +2159,7 @@ export default function App() {
         />
 
         {/* Dynamic Screen Content */}
-        <main className="flex-1 pb-24 overflow-y-auto">
+        <main className="flex-1 pb-24 md:pb-8 overflow-y-auto">
           {currentTab === 'anasayfa' && (
             <div className="space-y-3.5 pb-6">
               {/* 1. Haber Vitrini (Görsel Ön Planda, Yazı Görseli Kapatmaz, Mutlular Plus Renkleri) */}
@@ -1974,7 +2192,7 @@ export default function App() {
 
               {/* 4. Popüler Hizmetler Grid */}
               <PopularServices
-                services={POPULAR_SERVICES}
+                services={POPULAR_SERVICES.filter((s) => s.id !== 'esnaf' && s.id !== 'hizmet')}
                 onSelectService={handleSelectService}
                 onViewAll={() => setIsSearchOpen(true)}
               />
@@ -1989,9 +2207,6 @@ export default function App() {
                 onOpenCampus={() => openCanliYayin()}
                 onOpenCanliTv={() => openCanliYayin()}
               />
-
-              {/* 7. Kuponlar Section */}
-              <CouponsSection onOpenCoupons={() => setIsCampaignOpen(true)} />
 
               {/* 8. Şehir Hizmetleri (E-Belediye, 112 Acil, Namaz, Bursakart, ASM, Muhtarlık) */}
               <CityServices
@@ -2320,6 +2535,8 @@ export default function App() {
                   onMarkAllAsRead={handleMarkAllAsRead}
                   onDeleteNotification={handleDeleteNotification}
                   onClearAll={handleClearAllNotifications}
+                  onLoadMore={() => setBildirimLimit((l) => l + 50)}
+                  canLoadMore={personalNotifs.length >= bildirimLimit || announcements.length >= bildirimLimit}
                   onNavigateToQuotes={(relatedId) => {
                     setProfileSubTab('tekliflerim');
                   }}
@@ -2328,28 +2545,7 @@ export default function App() {
                   }}
                   onNavigateTab={(tab, subTab, relatedId, title) => {
                     if (handleSpecialNotificationNav(tab, subTab, relatedId, title)) return;
-                    if (tab === 'muhtar_paneli' || tab === 'muhtarlik') {
-                      setMuhtarlikInitialTab('basvurular');
-                      setIsMuhtarlikOpen(true);
-                    } else if (tab === 'canli_yayin') {
-                      openCanliYayin();
-                    } else if (tab === 'vefat') {
-                      setIsVefatOpen(true);
-                    } else if (tab === 'tekliflerim') {
-                      setCurrentTab('profil');
-                      setProfileSubTab('tekliflerim');
-                    } else if (tab === 'hizmet') {
-                      setCurrentTab('hizmet');
-                    } else if (tab === 'haber' || tab === 'haberler') {
-                      setCurrentTab('haber');
-                    } else if (tab === 'alim_satim' || tab === 'alim-satim') {
-                      setCurrentTab('alim-satim');
-                    } else {
-                      setCurrentTab(tab as NavTab);
-                      if (subTab && (subTab === 'tekliflerim' || subTab === 'bildirimler' || subTab === 'profil')) {
-                        setProfileSubTab(subTab);
-                      }
-                    }
+                    handleGenericNotificationNav(tab, subTab);
                   }}
                 />
               ) : profileSubTab === 'tekliflerim' ? (
@@ -2634,14 +2830,7 @@ export default function App() {
                         <ChevronRight className="w-4 h-4 text-amber-400" />
                       </button>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          onClick={() => setIsCampaignOpen(true)}
-                          className="p-2.5 rounded-xl bg-amber-50 text-amber-800 hover:bg-amber-100 font-bold text-[11px] text-left transition flex items-center justify-between"
-                        >
-                          <span>Kupon & İndirimler</span>
-                          <ChevronRight className="w-3.5 h-3.5 text-amber-600" />
-                        </button>
+                      <div className="grid grid-cols-1 gap-2">
                         <button
                           onClick={() => setIsEsnafPaneliOpen(true)}
                           className="p-2.5 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold text-[11px] text-left transition flex items-center justify-between"
@@ -2881,18 +3070,6 @@ export default function App() {
                   </span>
                 </div>
 
-                <div
-                  onClick={() => setIsCampaignOpen(true)}
-                  className="p-3.5 flex items-center justify-between hover:bg-neutral-50 cursor-pointer transition"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Award className="w-4 h-4 text-rose-600" />
-                    <span className="text-[13px] font-bold text-neutral-800">
-                      Kuponlarım & Kampanyalar
-                    </span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-neutral-400" />
-                </div>
 
                 <div
                   onClick={() => setIsMarketListingOpen(true)}
@@ -3005,11 +3182,11 @@ export default function App() {
           currentTab={currentTab}
           onTabChange={(tab) => {
             if (tab === 'mp-hub') {
-              // MP tuşu aynı anda anasayfaya yönlendirir ve Hızlı İşlemler menüsünü açar
-              setCurrentTab('anasayfa');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              // Ortadaki "+" yalnız Hızlı İşlemler çekmecesini açar; Anasayfa kendi düğmesinden gelir
               setIsQuickActionOpen(true);
             } else {
+              // Alt menüden Esnaf'a basınca her zaman "Tüm Çarşı" açılır
+              if (tab === 'yemek') setEsnafSectionDefaultMode('all');
               setCurrentTab(tab);
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }
@@ -3061,7 +3238,7 @@ export default function App() {
               badgeText: 'Esnaf Kaydı',
               sender: 'Yönetim Onay Masası',
             };
-            setUserNotifications((prev) => [notif, ...prev]);
+            addPersonalNotif(notif);
           }}
         />
 
@@ -3164,6 +3341,8 @@ export default function App() {
           onUpdateApplicationStatus={handleUpdateMuhtarlikApplicationStatus}
         />
 
+        <KesintiUyariModal onDetay={() => setIsKesintilerOpen(true)} yonetici={isAdminRole} />
+
         {/* BUSKİ & UEDAŞ Canlı Su ve Elektrik Kesintileri Modalı */}
         <KesintilerModal
           isOpen={isKesintilerOpen}
@@ -3205,8 +3384,12 @@ export default function App() {
         <SecimModal isOpen={isSecimOpen} onClose={() => setIsSecimOpen(false)} veri={secim} />
         <CanliYayinModal
           isOpen={isCanliOpen}
-          onClose={() => setIsCanliOpen(false)}
+          onClose={() => {
+            canliDeepRef.current = false;
+            setIsCanliOpen(false);
+          }}
           durum={canli}
+          yukleniyor={!canliHazir}
           kullanici={isLoggedIn && myUid ? { uid: myUid, name: userProfile?.name || 'Misafir' } : null}
           onGirisGerek={() => requireLogin('Yorum yazmak için giriş yapmalısınız.')}
           yonetici={userProfile?.role === 'yonetici' || userProfile?.role === 'editor'}
@@ -3283,6 +3466,12 @@ export default function App() {
         <NewsDetailView
           news={selectedNews}
           onClose={() => setSelectedNews(null)}
+          yonetici={isAdminRole}
+          girisYapti={isLoggedIn}
+          onGirisGerek={() => {
+            setSelectedNews(null);
+            setIsLoginOpen(true);
+          }}
         />
 
         <VefatModal
@@ -3306,7 +3495,7 @@ export default function App() {
           isOpen={isEBelediyeOpen}
           onClose={() => setIsEBelediyeOpen(false)}
           userProfile={userProfile}
-          onAddNotification={(notif) => setUserNotifications((prev) => [notif, ...prev])}
+          onAddNotification={(notif) => addPersonalNotif(notif)}
         />
 
         <QuickActionSheet
@@ -3388,9 +3577,14 @@ export default function App() {
           onUpdateNews={handleAdminUpdateNews}
           onDeleteNews={handleAdminDeleteNews}
           onBroadcastNotification={(notif) => {
-            setAnnouncements((prev) => [notif, ...prev]);
-            // Gerçek push: tüm kayıtlı cihazlara (uygulama kapalıyken de) ulaşır
-            handleBroadcastPush(notif.title, notif.message, notif.actionTab || 'profil', notif.relatedId, notif.subTab);
+            // Worker hem uygulama içi duyuruyu (Bildirim Merkezi) hem raporu oluşturur hem de tüm cihazlara push gönderir
+            handleBroadcastPush(notif.title, notif.message, notif.actionTab || 'profil', notif.relatedId, notif.subTab, {
+              notifType: notif.type,
+              badgeText: notif.badgeText,
+              sender: notif.sender,
+              dedupId: notif.id.startsWith('haber-') ? notif.id : undefined,
+              urgent: notif.badgeText === 'SON DAKİKA',
+            });
           }}
           onApproveObituary={handleApproveObituary}
           onRejectObituary={handleRejectObituary}
@@ -3463,7 +3657,8 @@ export default function App() {
         {/* Mahalle Sakini Kişisel Yönetim Masası Modalı (Tam Ekran) */}
         <MahalleSakiniPaneliModal
           isOpen={isMahalleSakiniPaneliOpen}
-          onClose={() => setIsMahalleSakiniPaneliOpen(false)}
+          initialTab={residentInitialTab}
+          onClose={() => { setIsMahalleSakiniPaneliOpen(false); setResidentInitialTab(undefined); }}
           userProfile={userProfile}
           userQuotes={userQuotes}
           classifiedList={panelClassifieds}
