@@ -81,6 +81,7 @@ import { KullaniciListesi } from './KullaniciListesi';
 import { SikayetYonetimi } from './SikayetYonetimi';
 import { BildirimRaporu } from './BildirimRaporu';
 import { KartStudyosu } from './KartStudyosu';
+import { OzelBildirim } from './OzelBildirim';
 import { Image as KartIkon } from 'lucide-react';
 import { assignEditor, listEditors, revokeEditor, type EditorKaydi } from '../../services/staffService';
 import type { CanliAyar, CanliDurum } from '../../services/canliYayinService';
@@ -196,7 +197,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 }) => {
   // Tabs: 'dashboard' | 'onay-ilanlar' | 'cenaze-onay' | 'haber-yonetimi' | 'yorum-denetimi' | 'esnaf-onay' | 'editor-yonetimi' | 'istatistik' | 'bildirim-masasi'
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'onay-ilanlar' | 'cenaze-onay' | 'haber-yonetimi' | 'vitrin-afisleri' | 'kesinti-onay' | 'yorum-denetimi' | 'esnaf-onay' | 'editor-yonetimi' | 'istatistik' | 'bildirim-masasi' | 'anketler' | 'secim' | 'canli' | 'reji' | 'kullanicilar' | 'sikayetler' | 'kart-studyosu'
+    'dashboard' | 'onay-ilanlar' | 'cenaze-onay' | 'haber-yonetimi' | 'vitrin-afisleri' | 'kesinti-onay' | 'yorum-denetimi' | 'esnaf-onay' | 'editor-yonetimi' | 'istatistik' | 'bildirim-masasi' | 'anketler' | 'secim' | 'canli' | 'reji' | 'kullanicilar' | 'sikayetler' | 'kart-studyosu' | 'ozel-bildirim'
   >('dashboard');
 
   // Vitrin afişi formu
@@ -806,6 +807,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           </button>
 
           <button
+            onClick={() => setActiveTab('ozel-bildirim')}
+            className={`px-3 py-2 rounded-xl text-[11px] font-black flex items-center gap-1.5 whitespace-nowrap transition ${
+              activeTab === 'ozel-bildirim'
+                ? 'bg-gradient-to-r from-amber-600 to-rose-600 text-white shadow-md'
+                : 'text-amber-300 hover:text-white hover:bg-neutral-800/60'
+            }`}
+          >
+            <span>🎯 Kullanıcıya Özel Bildirim</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('onay-ilanlar')}
             className={`px-3 py-2 rounded-xl text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap transition ${
               activeTab === 'onay-ilanlar'
@@ -1041,6 +1053,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
         {/* Tab Body Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-neutral-200">
+          {activeTab === 'ozel-bildirim' && <OzelBildirim newsList={newsList} />}
           {activeTab === 'kart-studyosu' && <KartStudyosu newsList={newsList} classifiedList={classifiedList} obituaryList={obituaryList} />}
 
           {/* TAB 0: ADMIN ÖZET DASHBOARD */}
@@ -2997,6 +3010,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           {/* TAB 7: BİLDİRİM MASASI (PROFESYONEL ANDROID PUSH VE HEADS-UP YÖNETİMİ) */}
           {activeTab === 'bildirim-masasi' && (
             <div className="space-y-4 animate-in fade-in duration-200">
+              <button
+                type="button"
+                onClick={() => setActiveTab('ozel-bildirim')}
+                className="w-full bg-gradient-to-r from-amber-600 to-rose-600 text-white font-black text-[12px] py-3 rounded-xl flex items-center justify-center gap-2 shadow-md"
+              >
+                🎯 Belirli kullanıcıya özel bildirim gönder
+              </button>
               {/* Info Header Banner */}
               <div className="p-3.5 bg-gradient-to-r from-neutral-900 via-rose-950/40 to-neutral-900 rounded-2xl border border-rose-500/30 space-y-2">
                 <div className="flex items-center justify-between">

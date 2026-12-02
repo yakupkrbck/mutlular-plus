@@ -274,6 +274,40 @@ export async function sendBroadcastPush(
   }
 }
 
+export interface UserPushRow {
+  uid: string;
+  ok: boolean;
+  cihaz: number;
+  hata?: string;
+}
+
+/** Seçilen kullanıcılara özel bildirim (yalnızca yönetici). Dokununca actionTab/relatedId'ye yönlendirir. */
+export async function sendUserPush(
+  uids: string[],
+  title: string,
+  body: string,
+  actionTab = 'bildirimler',
+  relatedId?: string,
+  subTab?: string
+): Promise<{ ok: boolean; error?: string; sonuc?: UserPushRow[] }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, error: 'Giriş gerekli' };
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${API_BASE}/api/push/send-user`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ uids, title, body, actionTab, relatedId, subTab }),
+    });
+    const json: any = await res.json().catch(() => ({}));
+    if (res.status === 404) return { ok: false, error: 'Sunucuda özel bildirim uç noktası yok. Worker güncel mi?' };
+    if (!res.ok || !json.success) return { ok: false, error: json.error || `HTTP ${res.status}` };
+    return { ok: true, sonuc: Array.isArray(json.sonuc) ? json.sonuc : [] };
+  } catch {
+    return { ok: false, error: 'Sunucuya ulaşılamadı.' };
+  }
+}
+
 /** Rol / hizmet alanı değişince konu aboneliklerini yeniler (yeni jeton almadan). */
 export async function resyncPushTopics(removedFields: string[] = []): Promise<void> {
   try {
