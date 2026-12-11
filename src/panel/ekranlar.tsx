@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getPushDeviceSummary, type CihazOzeti } from '../services/pushService';
+import { ORTAM_ETIKET } from '../utils/ortam';
 import { Bos, Cizgi, Cubuklar, Gosterge, Halka, IsiMatrisi, Kart } from './charts';
 import { BolgeHaritasi } from './BolgeHaritasi';
 import {
@@ -515,8 +516,16 @@ const IzinOzeti: React.FC<{ ziyaretciler: Ziyaretci[] }> = ({ ziyaretciler }) =>
       <td className="text-right text-rose-600 font-bold">{say(alan, 'r')}</td>
       <td className="text-right text-amber-700 font-bold">{say(alan, 'x')}</td>
       <td className="text-right text-neutral-500">{say(alan, 's')}</td>
+      <td className="text-right text-neutral-500">{say(alan, 'u')}</td>
     </tr>
   );
+  const ortamlar = Object.keys(ORTAM_ETIKET)
+    .map((o) => {
+      const grup = bilgili.filter((z) => (z.izin?.o || 'bilinmiyor') === o);
+      return { o, toplam: grup.length, verdi: grup.filter((z) => z.izin?.b === 'g').length, destek: grup.filter((z) => z.izin?.b === 'u').length };
+    })
+    .filter((x) => x.toplam > 0);
+  const ortamsiz = bilgili.filter((z) => !z.izin?.o).length;
   return (
     <>
       <KayitliCihazlar izinVeren={say('b', 'g')} />
@@ -535,6 +544,7 @@ const IzinOzeti: React.FC<{ ziyaretciler: Ziyaretci[] }> = ({ ziyaretciler }) =>
               <th className="font-bold text-right">Sistem reddi</th>
               <th className="font-bold text-right">Uygulama içi red</th>
               <th className="font-bold text-right">Sorulmadı</th>
+              <th className="font-bold text-right">Desteklenmiyor</th>
             </tr>
           </thead>
           <tbody>
@@ -542,7 +552,35 @@ const IzinOzeti: React.FC<{ ziyaretciler: Ziyaretci[] }> = ({ ziyaretciler }) =>
             {satir('Konum', 'k')}
           </tbody>
         </table>
+        <p className="text-[11px] text-neutral-500 mt-2 leading-snug">
+          Toplam {ziyaretciler.length} cihazdan yalnızca <b>{bilgili.length}</b> tanesi izin bilgisini bildirmiş. Kalan {ziyaretciler.length - bilgili.length} cihaz eski sürümü açmış ya da yeni sürümü henüz açmamış, bu yüzden "izin veren" sayısı gerçekten düşük görünebilir.
+        </p>
       </Kart>
+      {ortamlar.length > 0 && (
+        <Kart baslik="Nereden gelenler izin veriyor?" alt="Uygulama içi tarayıcılar (Instagram, WhatsApp…) ve ana ekrana eklenmemiş iPhone bildirimi hiç desteklemez; oranı düşüren asıl sebep çoğu zaman budur.">
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="text-left text-neutral-500">
+                <th className="py-1 font-bold">Ortam</th>
+                <th className="font-bold text-right">Cihaz</th>
+                <th className="font-bold text-right">İzin verdi</th>
+                <th className="font-bold text-right">Desteklemiyor</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ortamlar.map((x) => (
+                <tr key={x.o} className="border-t border-neutral-100">
+                  <td className="py-1.5 font-bold">{ORTAM_ETIKET[x.o]}</td>
+                  <td className="text-right">{x.toplam}</td>
+                  <td className="text-right text-emerald-700 font-bold">{x.verdi}</td>
+                  <td className="text-right text-neutral-500">{x.destek}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {ortamsiz > 0 && <p className="text-[11px] text-neutral-500 mt-2">{ortamsiz} cihazın ortam bilgisi henüz yok (bir önceki sürümden bildirmiş).</p>}
+        </Kart>
+      )}
     </>
   );
 };

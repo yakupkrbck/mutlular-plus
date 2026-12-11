@@ -1,6 +1,7 @@
 import { getNotificationState } from './pushService';
 import { getLocationPermissionState, getCachedLocation } from './locationService';
 import { analitikIzin } from './analitikService';
+import { ortamTespit } from '../utils/ortam';
 
 // Uygulama içindeki "Reddet" düğmesi sistem izin durumunu değiştirmez; ayrı ayırt edebilmek için cihazda işaretlenir.
 const RED = { b: 'mp_izin_red_b', k: 'mp_izin_red_k' } as const;
@@ -37,6 +38,6 @@ export async function izinDurumunuKaydet(): Promise<void> {
               : 's';
     if (b === 'g') izinAppIciRed('b', false);
     if (k === 'g') izinAppIciRed('k', false);
-    analitikIzin(b, k);
+    analitikIzin(b, k, ortamTespit());
   } catch {}
 }

@@ -97,11 +97,11 @@ let oturumKaynagi = 'dogrudan';
 let aktifSayfa = 'anasayfa';
 let sonNabiz = 0;
 /** Cihazın bildirim (b) ve konum (k) izin durumu: g=verdi, r=sistem reddi, x=uygulama içinde reddetti, s=sorulmadı, u=desteklenmiyor */
-let izinBekleyen: { b: string; k: string } | null = null;
+let izinBekleyen: { b: string; k: string; o: string } | null = null;
 
-export function analitikIzin(b: string, k: string): void {
+export function analitikIzin(b: string, k: string, o = ''): void {
   if (analitikKapali()) return;
-  izinBekleyen = { b, k };
+  izinBekleyen = { b, k, o };
   zamanla();
 }
 const sayfaBekleyen: Record<string, number> = {};
@@ -215,7 +215,7 @@ async function yaz(): Promise<void> {
   if (konum) patch.konum = konum;
   const izinKopya = izinBekleyen;
   izinBekleyen = null;
-  if (izinKopya) patch.izin = { b: izinKopya.b, k: izinKopya.k, t: simdi };
+  if (izinKopya) patch.izin = { b: izinKopya.b, k: izinKopya.k, o: izinKopya.o, t: simdi };
 
   try {
     await setDoc(doc(db, ZIYARETCI_KOL, ziyaretciId()), patch, { merge: true });

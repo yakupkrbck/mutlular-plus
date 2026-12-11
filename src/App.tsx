@@ -154,6 +154,8 @@ import { refreshPushIfGranted, askNotificationPermission, sendBroadcastPush, bro
 import { markSeen, isTrackedNotification } from './services/bildirimIstatistikService';
 import { getLocationPermissionState, requestLocation, getCachedLocation } from './services/locationService';
 import { izinDurumunuKaydet } from './services/izinKayit';
+import { otomatikIzinPenceresiUygun } from './utils/ortam';
+import { BildirimSeridi } from './components/BildirimSeridi';
 
 import { uploadFile } from './services/uploadService';
 import { notifyEvent, unregisterPush, resyncPushTopics, scanKesintiNow } from './services/pushService';
@@ -1887,7 +1889,9 @@ export default function App() {
         const loc = await getLocationPermissionState();
         if (loc === 'granted') requestLocation().catch(() => {});
 
-        if (alive && !bildirimSorulduRef.current && notif !== 'granted' && notif !== 'unsupported') {
+        // Dokunma olmadan izin penceresi yalnız Chrome ailesinde ve uygulamada çıkar; Safari/Firefox/uygulama içi tarayıcılarda
+        // pencere sessizce engellenir, orada ana sayfadaki "Bildirimleri aç" şeridi (dokunuşla) devreye girer.
+        if (alive && !bildirimSorulduRef.current && notif !== 'granted' && notif !== 'unsupported' && otomatikIzinPenceresiUygun()) {
           bildirimSorulduRef.current = true;
           try {
             await askNotificationPermission();
@@ -2162,6 +2166,10 @@ export default function App() {
         <main className="flex-1 pb-24 md:pb-8 overflow-y-auto">
           {currentTab === 'anasayfa' && (
             <div className="space-y-3.5 pb-6">
+              {/* 0. Bildirim şeridi: izin verilmemişse en üstte, dokununca gerçek izin penceresi açılır */}
+              <div className="px-3 pt-2 empty:hidden">
+                <BildirimSeridi />
+              </div>
               {/* 1. Haber Vitrini (Görsel Ön Planda, Yazı Görseli Kapatmaz, Mutlular Plus Renkleri) */}
               <HaberVitrini
                 newsList={newsList}
