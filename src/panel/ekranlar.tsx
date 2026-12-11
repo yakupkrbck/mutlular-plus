@@ -1,4 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import { db } from '../firebase';
+import { getPushDeviceSummary, type CihazOzeti } from '../services/pushService';
 import { Bos, Cizgi, Cubuklar, Gosterge, Halka, IsiMatrisi, Kart } from './charts';
 import { BolgeHaritasi } from './BolgeHaritasi';
 import {
@@ -394,6 +397,113 @@ export const BolgeSayfasi: React.FC<EkranProps> = ({ kisiler }) => {
 const zamanMetni = (ms: number) =>
   new Date(ms).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
+interface GunlukOzet extends Partial<CihazOzeti> {
+  gun: string;
+}
+
+/** Worker'daki GERÇEK kayıtlı cihaz sayıları + gün gün geçmiş. "İzin verdi" ile "bildirim alabiliyor" farkını burada görürsünüz. */
+const KayitliCihazlar: React.FC<{ izinVeren: number }> = ({ izinVeren }) => {
+  const [ozet, setOzet] = useState<CihazOzeti | null>(null);
+  const [hata, setHata] = useState('');
+  const [yukleniyor, setYukleniyor] = useState(true);
+  const [gecmis, setGecmis] = useState<GunlukOzet[]>([]);
+  const [zaman, setZaman] = useState<number | null>(null);
+
+  const yukle = async () => {
+    setYukleniyor(true);
+    setHata('');
+    const r = await getPushDeviceSummary();
+    if (r.ok && r.ozet) {
+      setOzet(r.ozet);
+      setZaman(Date.now());
+    } else setHata(r.error || 'Okunamadı');
+    try {
+      const snap = await getDocs(query(collection(db, 'plus_push_ozet'), orderBy('gun', 'desc'), limit(14)));
+      setGecmis(snap.docs.map((d) => d.data() as GunlukOzet));
+    } catch {
+      setGecmis([]);
+    }
+    setYukleniyor(false);
+  };
+  useEffect(() => {
+    yukle();
+  }, []);
+
+  const fark = ozet ? Math.max(0, izinVeren - ozet.aktif45) : 0;
+
+  return (
+    <Kart
+      baslik="Bildirim gönderilebilen cihazlar (sunucu kaydı)"
+      alt="Gerçek rakam: Worker'da jetonu kayıtlı, son 45 günde açılmış cihazlar. Bir bildirim gönderilince 'hedef cihaz' bu sayıdır."
+      sag={
+        <button type="button" onClick={yukle} disabled={yukleniyor} className="text-[11px] font-bold border border-neutral-300 rounded-lg px-2.5 py-1 disabled:opacity-50">
+          {yukleniyor ? 'Yükleniyor…' : 'Yenile'}
+        </button>
+      }
+    >
+      {hata && <p className="text-[12px] text-rose-600 font-semibold mb-2">{hata}</p>}
+      {ozet && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Gosterge baslik="Bildirim alabilen cihaz" deger={ozet.aktif45} alt="Son 45 günde açılmış" renk="text-emerald-700" />
+            <Gosterge baslik="Son 7 günde aktif" deger={ozet.aktif7} alt={`Son 30 gün: ${ozet.aktif30}`} />
+            <Gosterge baslik="Üye cihazı" deger={ozet.uyeli} alt={`${ozet.kullanici} farklı üye`} />
+            <Gosterge baslik="Üye olmayan cihaz" deger={ozet.uyesiz} />
+          </div>
+          <div className="text-[12px] text-neutral-600 leading-relaxed">
+            Platform (son 45 gün): Android {ozet.android} · Web {ozet.web} · iPhone {ozet.ios} · Bilinmeyen {ozet.bilinmiyor}
+            <br />
+            Toplam kayıt (eskiler dahil): {ozet.toplam}
+            {ozet.sinirda ? ' (sayım üst sınıra ulaştı)' : ''}
+            {zaman ? ` · Son güncelleme ${new Date(zaman).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}` : ''}
+          </div>
+          <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3 text-[12px] leading-relaxed">
+            <b>İzin veren cihaz (aşağıdaki tablo):</b> {izinVeren} · <b>Bildirim alabilen:</b> {ozet.aktif45}
+            {fark > 0 ? (
+              <>
+                <br />
+                Yaklaşık <b>{fark}</b> cihaz izin vermiş görünüyor ama sunucuda kaydı yok. Bunlar izni eski sürümde vermiş, Worker güncellenmeden önce kaydolamamış ya da uygulamayı yeniden açmamış olabilir; açtıkça kaydolurlar.
+              </>
+            ) : (
+              <>
+                <br />İzin verenlerin hepsi sunucuda kayıtlı görünüyor.
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {gecmis.length > 0 && (
+        <div className="mt-3 overflow-x-auto">
+          <div className="text-[11px] font-bold text-neutral-500 mb-1">Gün gün (her gece 23:00 sonrası kaydedilir)</div>
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="text-left text-neutral-500">
+                <th className="py-1 font-bold">Gün</th>
+                <th className="font-bold text-right">Alabilen</th>
+                <th className="font-bold text-right">7 gün aktif</th>
+                <th className="font-bold text-right">Üye</th>
+                <th className="font-bold text-right">Üyesiz</th>
+              </tr>
+            </thead>
+            <tbody>
+              {gecmis.map((g) => (
+                <tr key={g.gun} className="border-t border-neutral-100">
+                  <td className="py-1.5 font-bold">{g.gun}</td>
+                  <td className="text-right font-bold text-emerald-700">{g.aktif45 ?? '-'}</td>
+                  <td className="text-right">{g.aktif7 ?? '-'}</td>
+                  <td className="text-right">{g.uyeli ?? '-'}</td>
+                  <td className="text-right">{g.uyesiz ?? '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!yukleniyor && !gecmis.length && !hata && <p className="text-[11px] text-neutral-500 mt-2">Gün gün geçmiş, Worker yayınlandıktan sonraki ilk gece başlar.</p>}
+    </Kart>
+  );
+};
+
 const IzinOzeti: React.FC<{ ziyaretciler: Ziyaretci[] }> = ({ ziyaretciler }) => {
   const bilgili = ziyaretciler.filter((z) => z.izin && (z.izin.b || z.izin.k));
   const say = (alan: 'b' | 'k', ...d: string[]) => bilgili.filter((z) => d.includes(z.izin?.[alan] || '')).length;
@@ -409,6 +519,7 @@ const IzinOzeti: React.FC<{ ziyaretciler: Ziyaretci[] }> = ({ ziyaretciler }) =>
   );
   return (
     <>
+      <KayitliCihazlar izinVeren={say('b', 'g')} />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <Gosterge baslik="İzin bilgisi olan cihaz" deger={bilgili.length} alt={`Toplam ${ziyaretciler.length} cihazdan; eski sürümler henüz bildirmedi`} />
         <Gosterge baslik="Bildirim izni veren" deger={say('b', 'g')} alt={`%${bilgili.length ? Math.round(yuzde(say('b', 'g'), bilgili.length)) : 0}`} renk="text-emerald-700" />

@@ -64,7 +64,7 @@ async function registerWithWorker(token: string, removeFields: string[] = []): P
     res = await fetch(`${API_BASE}/api/push/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-      body: JSON.stringify({ token, removeFields }),
+      body: JSON.stringify({ token, removeFields, platform: Capacitor.getPlatform() }),
     });
   } catch {
     return { ok: false, error: 'Sunucuya ulaşılamadı' };
@@ -269,6 +269,41 @@ export async function sendBroadcastPush(
     if (res.status === 503) return { ok: false, error: 'Bildirim sunucusu henüz yapılandırılmadı.' };
     if (!res.ok || !json.success) return { ok: false, error: json.error || `HTTP ${res.status}`, id: json.id };
     return { ok: true, id: json.id, hedefCihaz: json.hedefCihaz, hedefKullanici: json.hedefKullanici, duplicate: !!json.duplicate };
+  } catch {
+    return { ok: false, error: 'Sunucuya ulaşılamadı.' };
+  }
+}
+
+export interface CihazOzeti {
+  toplam: number;
+  aktif7: number;
+  aktif30: number;
+  aktif45: number;
+  uyeli: number;
+  uyesiz: number;
+  android: number;
+  ios: number;
+  web: number;
+  bilinmiyor: number;
+  kullanici: number;
+  sinirda?: number;
+}
+
+/** Worker'daki gerçek kayıtlı cihaz sayıları (bildirim gönderilebilen cihazlar). Yönetim paneli için. */
+export async function getPushDeviceSummary(): Promise<{ ok: boolean; ozet?: CihazOzeti; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { ok: false, error: 'Giriş gerekli' };
+  try {
+    const idToken = await user.getIdToken();
+    const res = await fetch(`${API_BASE}/api/push/cihaz-ozeti`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: '{}',
+    });
+    if (res.status === 404) return { ok: false, error: 'Worker güncel değil (cihaz-ozeti uç noktası yok).' };
+    const json: any = await res.json().catch(() => ({}));
+    if (!res.ok || !json.success) return { ok: false, error: json.error || `HTTP ${res.status}` };
+    return { ok: true, ozet: json.ozet as CihazOzeti };
   } catch {
     return { ok: false, error: 'Sunucuya ulaşılamadı.' };
   }
